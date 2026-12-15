@@ -1,20 +1,35 @@
 name: AI Lens bot
 
 on:
+  workflow_dispatch:            # start it by hand once (Actions > AI Lens bot > Run workflow)
   schedule:
-    - cron: "1,16,31,46 * * * *"   # 1 min after each 15m candle (GitHub may run it late)
-  workflow_dispatch:                # lets you run it by hand to test
+    - cron: "23 */3 * * *"      # backup restart in case the chain ever breaks
+
+permissions:
+  actions: write                # lets the job restart itself
+  contents: read
+
+concurrency:
+  group: lens-bot               # never run two bots at once
+  cancel-in-progress: false
 
 jobs:
-  check:
+  bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install yfinance pandas requests
-      - run: python lens_telegram.py --once
+      - name: Run the bot for about 5h 40m (checks every 15 min)
+        run: timeout 20400 python -u lens_telegram.py || true
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      - name: Restart itself
+        if: always()
+        run: gh workflow run lens.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
