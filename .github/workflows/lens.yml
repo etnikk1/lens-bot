@@ -1,0 +1,20 @@
+name: AI Lens bot
+
+on:
+  schedule:
+    - cron: "1,16,31,46 * * * *"   # 1 min after each 15m candle (GitHub may run it late)
+  workflow_dispatch:                # lets you run it by hand to test
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas requests
+      - run: python lens_telegram.py --once
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
