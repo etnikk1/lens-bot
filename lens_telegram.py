@@ -31,7 +31,12 @@ import yfinance as yf
 TELEGRAM_TOKEN = os.getenv("TG_TOKEN", "PASTE_YOUR_BOT_TOKEN_HERE")
 TELEGRAM_CHAT_ID = os.getenv("TG_CHAT_ID", "7844017580")
 
-SYMBOL = "GC=F"          # Yahoo gold futures (free). Tracks XAUUSD closely, a few $ off.
+# Markets to watch: Yahoo symbol -> name in the message (free futures data)
+MARKETS = {
+    "GC=F": "Gold",       # gold futures (tracks XAUUSD)
+    "ES=F": "S&P 500",    # E-mini S&P 500 futures
+    "NQ=F": "Nasdaq",     # E-mini Nasdaq 100 futures
+}
 INTERVAL = "15m"
 
 # Indicator inputs (same defaults as AI Agent Lens)
@@ -183,8 +188,8 @@ def compute(df):
 
 
 # ── DATA + TELEGRAM ───────────────────────────────────────────────────────────
-def get_closed_candles():
-    df = yf.download(SYMBOL, period="30d", interval=INTERVAL, progress=False, auto_adjust=False)
+def get_closed_candles(symbol):
+    df = yf.download(symbol, period="30d", interval=INTERVAL, progress=False, auto_adjust=False)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
@@ -217,53 +222,39 @@ def title(x):
     return x.replace("_", " ").capitalize()
 
 
-def panel_text(last, bar):
-    """Same wording as the AI Lens panel."""
-    long_leads = last.side == 1 or (last.side == 0 and last.long >= last.short)
-    lead = last.long if long_leads else last.short
-    aligned = last.l_aligned if long_leads else last.s_aligned
-    if last.side == 1:
-        hero = f"🟢 LONG {last.long}"
-    elif last.side == -1:
-        hero = f"🔴 SHORT {last.short}"
-    else:
-        hero = "⚪ WAIT"
-    if last.side != 0:
-        sub = "Setup active" if last.status == "ACTIVE" else "Setup active · " + title(last.status)
-    elif lead >= SCORE_THRESHOLD - 15:
-        sub = f"{'Long' if long_leads else 'Short'} building · {lead} of {SCORE_THRESHOLD}"
-    else:
-        sub = "No confluence yet"
-    lines = []
-    if last.opened:
-        lines.append(f"🚨 NEW {last.opened} SETUP")
-    lines += [f"{hero} — {SYMBOL} 15m", sub,
-              f"Regime: {title(last.regime)}",
-              f"Long / Short: {last.long} / {last.short}",
-              f"Confluence: {aligned} of 5 aligned",
-              f"Price: {last.close:.2f}   ({bar})"]
-    if last.side != 0:
-        lines.append(f"Entry {last.entry:.2f} · Stop {last.stop:.2f} · T1 {last.t1:.2f} · T2 {last.t2:.2f}")
-    elif last.status != "NONE":
-        lines.append(f"Last trade: {title(last.status)}")
-    return "\n".join(lines)
-
-
 def check_once():
-    res = compute(get_closed_candles())
-    last = res.iloc[-1]
-    bar = res.index[-1].strftime("%Y-%m-%d %H:%M UTC")
-    print(f"[{datetime.now():%H:%M:%S}] bar {bar}  close {last.close:.2f}  L{last.long} S{last.short}  {last.regime}")
+    """Reads every market each candle, but only messages you when a NEW buy/sell setup fires."""
+    now = pd.Timestamp.now(tz="UTC")
+    summary, details, newest = [], [], None
+    for symbol, name in MARKETS.items():
+        try:
+            res = compute(get_closed_candles(symbol))
+        except Exception as e:
+            print(f"{name}: data error {e}")
+            continue
+        last = res.iloc[-1]
+        bar_end = res.index[-1] + pd.Timedelta(minutes=15)
+        print(f"[{datetime.now():%H:%M:%S}] {name} bar {res.index[-1]:%H:%M}  close {last.close:.2f}  L{last.long} S{last.short}  {last.regime}")
+        if now - bar_end > pd.Timedelta(minutes=20):
+            continue  # market closed or data delayed
+        if not last.opened:
+            continue  # WAIT or an older trade: no message
+        newest = bar_end if newest is None or bar_end > newest else newest
+        word, icon = ("Buy", "🟢") if last.opened == "LONG" else ("Sell", "🔴")
+        summary.append(f"{icon} {word} {name}")
+        details.append(f"{name}: {last.close:.2f} · Stop {last.stop:.2f} · T1 {last.t1:.2f} · T2 {last.t2:.2f}\n"
+                       f"   L{last.long}/S{last.short} · {title(last.regime)}")
 
-    age = pd.Timestamp.now(tz="UTC") - (res.index[-1] + pd.Timedelta(minutes=15))
-    if age > pd.Timedelta(minutes=20):
-        print("Market closed or data delayed, nothing sent.")
+    if not summary:
+        print("No new buy/sell setups, nothing sent.")
         return
+    key = newest.strftime("%Y-%m-%d %H:%M")
     state = load_state()
-    if state.get("last_bar") == bar:
+    if state.get("last_bar") == key:
         return  # already reported this candle
-    send(panel_text(last, bar))
-    state["last_bar"] = bar
+    msg = ", ".join(summary) + f"\n15m candle closed {newest:%H:%M} UTC\n\n" + "\n".join(details) + "\n\nCheck TradingView before entering."
+    send(msg)
+    state["last_bar"] = key
     save_state(state)
 
 
