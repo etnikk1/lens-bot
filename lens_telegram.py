@@ -3,7 +3,7 @@ AI Lens -> Telegram signal bot (free, runs on your own PC)
 
 Rebuilds the LONG / SHORT setup logic of the open-source "AI Agent Lens"
 TradingView indicator (MIT, github.com/roan-maverick/tradingview-indicator-for-ai-agents)
-in Python, checks gold on the 15m chart after every candle closes, and sends you
+in Python, checks gold, S&P 500 and Nasdaq on the 15m chart after every candle closes, and sends you
 a Telegram message when a new LONG or SHORT setup fires.
 
 Setup:
@@ -237,12 +237,16 @@ def check_once():
         print(f"[{datetime.now():%H:%M:%S}] {name} bar {res.index[-1]:%H:%M}  close {last.close:.2f}  L{last.long} S{last.short}  {last.regime}")
         if now - bar_end > pd.Timedelta(minutes=20):
             continue  # market closed or data delayed
-        if not last.opened:
-            continue  # WAIT or an older trade: no message
+        # Every buy/sell signal counts, even if an older trade in the same direction is still open
+        if not (last.longSig or last.shortSig):
+            continue  # WAIT: no message
         newest = bar_end if newest is None or bar_end > newest else newest
-        word, icon = ("Buy", "🟢") if last.opened == "LONG" else ("Sell", "🔴")
+        sgn = 1 if last.longSig else -1
+        risk = STOP_ATR * last.atr
+        word, icon = ("Buy", "🟢") if sgn == 1 else ("Sell", "🔴")
         summary.append(f"{icon} {word} {name}")
-        details.append(f"{name}: {last.close:.2f} · Stop {last.stop:.2f} · T1 {last.t1:.2f} · T2 {last.t2:.2f}\n"
+        details.append(f"{name}: {last.close:.2f} · Stop {last.close - sgn * risk:.2f} · "
+                       f"T1 {last.close + sgn * T1_R * risk:.2f} · T2 {last.close + sgn * T2_R * risk:.2f}\n"
                        f"   L{last.long}/S{last.short} · {title(last.regime)}")
 
     if not summary:
