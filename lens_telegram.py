@@ -4,7 +4,7 @@ AI Lens -> Telegram signal bot (free, runs on your own PC)
 Rebuilds the LONG / SHORT setup logic of the open-source "AI Agent Lens"
 TradingView indicator (MIT, github.com/roan-maverick/tradingview-indicator-for-ai-agents)
 in Python, checks gold, S&P 500 and Nasdaq on the 15m chart after every candle closes, and sends you
-a Telegram message when a new LONG or SHORT setup fires.
+a Telegram message every 15 min: Wait / Buy / Sell for each market.
 
 Setup:
   1. pip install yfinance pandas requests
@@ -222,8 +222,27 @@ def title(x):
     return x.replace("_", " ").capitalize()
 
 
+def panel_status(last):
+    """WAIT / BUY / SELL and the panel's second line, same logic as the AI Lens panel."""
+    long_leads = last.side == 1 or (last.side == 0 and last.long >= last.short)
+    lead = last.long if long_leads else last.short
+    if last.side == 1:
+        word, icon = "Buy", "🟢"
+    elif last.side == -1:
+        word, icon = "Sell", "🔴"
+    else:
+        word, icon = "Wait", "⚪"
+    if last.side != 0:
+        sub = "setup active" if last.status == "ACTIVE" else title(last.status).lower()
+    elif lead >= SCORE_THRESHOLD - 15:
+        sub = f"{'long' if long_leads else 'short'} building {lead}/{SCORE_THRESHOLD}"
+    else:
+        sub = "no confluence"
+    return word, icon, sub
+
+
 def check_once():
-    """Reads every market each candle, but only messages you when a NEW buy/sell setup fires."""
+    """Every 15 min: one message with Wait / Buy / Sell for every market."""
     now = pd.Timestamp.now(tz="UTC")
     summary, details, newest = [], [], None
     for symbol, name in MARKETS.items():
@@ -231,33 +250,40 @@ def check_once():
             res = compute(get_closed_candles(symbol))
         except Exception as e:
             print(f"{name}: data error {e}")
+            summary.append(f"❔ {name} no data")
             continue
         last = res.iloc[-1]
         bar_end = res.index[-1] + pd.Timedelta(minutes=15)
         print(f"[{datetime.now():%H:%M:%S}] {name} bar {res.index[-1]:%H:%M}  close {last.close:.2f}  L{last.long} S{last.short}  {last.regime}")
         if now - bar_end > pd.Timedelta(minutes=20):
-            continue  # market closed or data delayed
-        # Every buy/sell signal counts, even if an older trade in the same direction is still open
-        if not (last.longSig or last.shortSig):
-            continue  # WAIT: no message
+            summary.append(f"💤 {name} closed")
+            continue
         newest = bar_end if newest is None or bar_end > newest else newest
-        sgn = 1 if last.longSig else -1
-        risk = STOP_ATR * last.atr
-        word, icon = ("Buy", "🟢") if sgn == 1 else ("Sell", "🔴")
+        word, icon, sub = panel_status(last)
         summary.append(f"{icon} {word} {name}")
-        details.append(f"{name}: {last.close:.2f} · Stop {last.close - sgn * risk:.2f} · "
-                       f"T1 {last.close + sgn * T1_R * risk:.2f} · T2 {last.close + sgn * T2_R * risk:.2f}\n"
-                       f"   L{last.long}/S{last.short} · {title(last.regime)}")
+        if last.longSig or last.shortSig:
+            # Fresh signal on this candle: show it as a new trade from this candle's close
+            sgn = 1 if last.longSig else -1
+            risk = STOP_ATR * last.atr
+            word, icon = ("Buy", "🟢") if sgn == 1 else ("Sell", "🔴")
+            summary[-1] = f"{icon} {word} {name}"
+            line = (f"🚨 NEW {word.upper()} — {name} · L{last.long}/S{last.short} · {last.close:.2f}\n"
+                    f"   Stop {last.close - sgn * risk:.2f} · T1 {last.close + sgn * T1_R * risk:.2f} · "
+                    f"T2 {last.close + sgn * T2_R * risk:.2f}")
+        else:
+            line = f"{name}: {sub} · L{last.long}/S{last.short} · {last.close:.2f}"
+            if last.side != 0:
+                line += f"\n   Entry {last.entry:.2f} · Stop {last.stop:.2f} · T1 {last.t1:.2f} · T2 {last.t2:.2f}"
+        details.append(line)
 
-    if not summary:
-        print("No new buy/sell setups, nothing sent.")
+    if newest is None:
+        print("All markets closed, nothing sent.")
         return
     key = newest.strftime("%Y-%m-%d %H:%M")
     state = load_state()
     if state.get("last_bar") == key:
         return  # already reported this candle
-    msg = ", ".join(summary) + f"\n15m candle closed {newest:%H:%M} UTC\n\n" + "\n".join(details) + "\n\nCheck TradingView before entering."
-    send(msg)
+    send(", ".join(summary) + "\n" + "\n".join(details))
     state["last_bar"] = key
     save_state(state)
 
